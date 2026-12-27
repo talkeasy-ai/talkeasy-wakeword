@@ -14,8 +14,34 @@ Per the design doc at `/Users/nati/.opencode/plan/talkeasy-low-resource-wakeword
 - [x] Adversarial phrase generation verified at scale (e.g. "saa ya kuamka" → "staa fwa kukaba", ...)
 - [x] License-clean negative embedding bundle script (`build_negative_embeddings.py`);
       smoke-tested on FLEURS `sw_ke` (300 clips → (300, 16, 96) float32)
-- [ ] Full negative bundle runs: FLEURS (running), then MUSAN / FMA / Common Voice audio
+- [x] Full FLEURS `sw_ke` bundle: **29,160 clips (~16.2 h)** at `data/negative_features_fleurs.npy` (171 MB)
+- [x] `fetch_negatives.sh`: resumable downloader for MUSAN (noise+speech; music subset
+      skipped: some tracks CC BY-SA) and FMA small (music, CC-BY)
+- [ ] Negative bundles for MUSAN noise / MUSAN speech / FMA small
 - [ ] Wire bundles into `mmap_batch_generator` for M2 base-model training
+
+## Running the negative bundles
+
+```bash
+# one-time fetch of the audio sources (~19 GB total, resumable)
+bash cloud/swahili/fetch_negatives.sh
+
+# build embedding bundles (ONNX + ncpu=4 is ~40x faster than serial tflite)
+python cloud/swahili/build_negative_embeddings.py \
+    --audio-dir cloud/swahili/data/musan/noise \
+    --output cloud/swahili/data/negative_features_musan_noise.npy \
+    --ncpu 4 --inference-framework onnx
+
+python cloud/swahili/build_negative_embeddings.py \
+    --audio-dir cloud/swahili/data/musan/speech \
+    --output cloud/swahili/data/negative_features_musan_speech.npy \
+    --ncpu 4 --inference-framework onnx
+
+python cloud/swahili/build_negative_embeddings.py \
+    --audio-dir cloud/swahili/data/fma_small \
+    --output cloud/swahili/data/negative_features_fma.npy \
+    --ncpu 4 --inference-framework onnx
+```
 
 ## Fixed upstream bugs on the way
 
