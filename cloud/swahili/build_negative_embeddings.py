@@ -108,61 +108,59 @@ def main():
     from openwakeword.utils import AudioFeatures
 
     paths = collect_paths(args)
-    print(f"{len(paths)} audio files to process")
+    print(f"{len(paths)} audio files to process", flush=True)
+
+    # Pre-scan file durations to size the output memmap exactly (no dynamic growth;
+    # growing a memmap on macOS is unreliable and hangs)
+    import soundfile as sf
+    total_samples = 0
+    scanned = 0
+    for p in paths:
+        try:
+            total_samples += sf.info(p).frames
+        except Exception:
+            continue
+        scanned += 1
+        if args.max_clips and total_samples // args.clip_size >= args.max_clips:
+            break
+    n_est = total_samples // args.clip_size + args.batch_clips + 2  # slack for edge effects
+    if args.max_clips:
+        n_est = min(n_est, args.max_clips)
+    print(f"~{total_samples/16000/3600:.2f} h of audio ({scanned} files) -> up to {n_est} clips", flush=True)
 
     F = AudioFeatures(inference_framework=args.inference_framework, ncpu=args.ncpu)
 
-    # Estimate output shape with a probe batch (first batch, then rescale)
-    gen = iter_clip_batches(paths, clip_size=args.clip_size, batch_clips=args.batch_clips,
-                            max_clips=args.max_clips)
-    first_batch = next(gen, None)
-    if first_batch is None:
-        raise SystemExit("No audio clips were produced! Check the input paths.")
-
-    probe = F.embed_clips(first_batch, batch_size=min(64, first_batch.shape[0]), ncpu=args.ncpu)
-    n_frames, dim = probe.shape[1], probe.shape[2]
-
-    # memmap output: N grows in chunks; exact N unknown upfront, so write in blocks
-    Path(args.output).parent.mkdir(parents=True, exist_ok=True)
-    n_written = 0
-    block = 4096
-    fp = np.lib.format.open_memmap(args.output, mode="w+", dtype=np.float32,
-                                   shape=(block, n_frames, dim))
-
-    def write_batch(feats):
-        nonlocal fp, n_written
-        while n_written + feats.shape[0] > fp.shape[0]:
-            # grow the memmap by another block
-            new_shape = (fp.shape[0] + block, n_frames, dim)
-            fp.flush()
-            new_fp = np.lib.format.open_memmap(args.output, mode="r+", dtype=np.float32,
-                                               shape=new_shape)
-            new_fp[:fp.shape[0]] = fp
-            fp = new_fp
-        fp[n_written:n_written + feats.shape[0]] = feats
-        n_written += feats.shape[0]
-        fp.flush()
-
-    write_batch(probe)
-    for i, batch in enumerate(iter_clip_batches(paths, clip_size=args.clip_size,
-                                                batch_clips=args.batch_clips,
-                                                max_clips=args.max_clips)):
-        if i == 0:  # first batch was already processed as the probe
-            continue
+    # Single pass: probe the shape on the first batch, then create the memmap and fill it
+    fp = None
+    n_frames = dim = None
+    row = 0
+    for batch in iter_clip_batches(paths, clip_size=args.clip_size, batch_clips=args.batch_clips,
+                                   max_clips=args.max_clips):
         feats = F.embed_clips(batch, batch_size=min(64, batch.shape[0]), ncpu=args.ncpu)
-        write_batch(feats)
-        if i % 25 == 0:
-            print(f"  {n_written} clips embedded")
+        if fp is None:
+            n_frames, dim = feats.shape[1], feats.shape[2]
+            Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+            fp = np.lib.format.open_memmap(args.output, mode="w+", dtype=np.float32,
+                                           shape=(n_est, n_frames, dim))
+
+        n_write = min(feats.shape[0], n_est - row)
+        if n_write <= 0:
+            break
+        fp[row:row + n_write] = feats[:n_write]
+        row += n_write
+        if row % 1024 < args.batch_clips:
+            print(f"  {row} clips embedded", flush=True)
+        if row >= n_est:
+            break
+
+    if fp is None or row == 0:
+        raise SystemExit("No audio clips were produced! Check the input paths.")
 
     fp.flush()
     del fp
-    print(f"Wrote {n_written} clips. Trimming the memmap to the exact size...")
-    if n_written > 0:
-        trim_mmap(args.output)
-    else:
-        os.remove(args.output)
-        raise SystemExit("No clips were written.")
-    print(f"Done: {args.output}")
+    print(f"Wrote {row} clips. Trimming the memmap to the exact size...", flush=True)
+    trim_mmap(args.output)
+    print(f"Done: {args.output}", flush=True)
 
 
 if __name__ == "__main__":
