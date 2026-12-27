@@ -1,15 +1,25 @@
-![Github CI](https://github.com/dscripka/openWakeWord/actions/workflows/tests.yml/badge.svg)
+# talkeasy-wakeword
 
-# openWakeWord
+> **Forked from [dscripka/openWakeWord](https://github.com/dscripka/openWakeWord)** — an open-source wake word library by David Scripka, licensed under Apache 2.0. All thanks for the upstream work go to David and the openWakeWord community.
 
-openWakeWord is an open-source wakeword library that can be used to create voice-enabled applications and interfaces. It includes pre-trained models for common words & phrases that work well in real-world environments.
+talkeasy-wakeword is TalkEasy's wake word engine for low-resource languages. It enables a Siri-style enrollment flow: a user records a few set phrases in their own language (including a personal wake phrase), and the app produces a personalized wake word model plus a voice fingerprint that gates activation to the enrolled speaker only.
 
 **Quick Links**
+- [About this fork](#about-this-fork)
 - [Installation](#installation)
 - [Training New Models](#training-new-models)
 - [FAQ](#faq)
 
+# About this fork
+
+- **Mission:** per-user, few-shot wake word personalization + speaker verification for languages with little or no commercial TTS/data, starting with Swahili. See the design doc in the Obsidian vault `Projects/TalkEasy/` for the full plan.
+- **Data pipeline:** `cloud/swahili/` contains the license-clean dataset tooling — an espeak-ng pronunciation dictionary builder, phoneme-overlap adversarial negative generation (`generate_adversarial_texts(..., language="sw")` in `openwakeword/data.py`), and a negative-embedding bundle builder.
+- **Licensing note:** the upstream pre-trained wake word models (alexa, hey_jarvis, etc.) are released under CC-BY-NC-SA and are **not used** here. All models shipped by this fork are trained from scratch on license-clean public data (Common Voice CC0, FLEURS CC-BY-4.0, ALFFA MIT, MUSAN CC-BY-4.0, FMA CC-BY-4.0, MIT IR Survey CC-BY-4.0). The melspectrogram and speech-embedding feature extractors are derived from Apache-2.0-licensed sources (Google's TFHub speech embedding model).
+- **Upstream bug fixes carried here:** see `cloud/swahili/README.md`.
+
 # Updates
+
+Upstream release history (pre-fork):
 
 **2024/02/11**
 - v0.6.0 of openWakeWord released. See the [releases](https://github.com/dscripka/openWakeWord/releases) for a full descriptions of new features and changes.
