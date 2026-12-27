@@ -35,6 +35,9 @@ from speechbrain.processing.signal_processing import reverberate
 import torchaudio
 import mutagen
 import acoustics
+import subprocess
+import json
+import shutil
 
 
 # Load audio clips and structure into clips of the same length
@@ -95,16 +98,16 @@ def load_audio_clips(files, clip_size=32000):
     X = np.empty((N, clip_size))
 
     # Add audio data to rows
-    previous_row_remainder = None
+    previous_row_remainder = np.empty(0, dtype=np.float64)
     cnt = 0
     for row in audio_data:
-        row = np.hstack((previous_row_remainder, row))
+        row = np.concatenate((previous_row_remainder, np.asarray(row).reshape(-1)))
         while row.shape[0] >= clip_size:
             X[cnt, :] = row[0:clip_size]
             row = row[clip_size:]
             cnt += 1
 
-        previous_row_remainder = row if row.size > 0 else None
+        previous_row_remainder = row
 
     # Convert to 16-bit PCM data
     X = (X*32767).astype(np.int16)
@@ -117,11 +120,13 @@ def load_audio_clips(files, clip_size=32000):
 
 # Convert clips with sox
 def _convert_clip(input_file, output_file, backend="ffmpeg"):
+    cmd = ""
     if backend == "sox":
         cmd = f"sox \"{input_file}\" -G -r 16000 -c 1 -b 16 \"{output_file}\""
     elif backend == "ffmpeg":
         cmd = f"ffmpeg -y -i \"{input_file}\" -ar 16000 \"{output_file}\""
-    os.system(cmd)
+    # os.system(cmd)
+    subprocess.call(args=cmd)
     return None
 
 
@@ -894,10 +899,15 @@ def trim_mmap(mmap_path):
 
 
 # Generate words that sound similar ("adversarial") to the input phrase using phoneme overlap
-def generate_adversarial_texts(input_text: str, N: int, include_partial_phrase: float = 0, include_input_words: float = 0):
+def generate_adversarial_texts(input_text: str, N: int, include_partial_phrase: float = 0,
+                               include_input_words: float = 0, language: str = None,
+                               pronunciation_dict_path: str = None):
     """
     Generate adversarial words and phrases based on phoneme overlap.
-    Currently only works for english texts.
+    Without a `language` argument, only works for english texts (using CMUdict).
+    With a `language` argument (an espeak-ng language code such as "sw", "am", "ti"), works for any
+    language supported by espeak-ng, searching a pronunciation dictionary built from a word list in
+    that language (see `build_pronunciation_dict`).
     Note that homophones are excluded, as this wouldn't actually be an adversarial example for the input text.
 
     Args:
@@ -912,11 +922,23 @@ def generate_adversarial_texts(input_text: str, N: int, include_partial_phrase: 
                                      if the `input_text` was "ok google", then setting this value > 0.0
                                      will allow for adversarial texts like "ok noodle", versus the word "ok"
                                      never being present in the adversarial texts.
+        language (str): An espeak-ng language code. If provided, the espeak-ng phonemizer and the
+                        pronunciation dictionary in `pronunciation_dict_path` are used instead of
+                        the English CMUdict/pronouncing pipeline.
+        pronunciation_dict_path (str): Path to a pronunciation dictionary JSON file ({word: "tok1 tok2 ..."})
+                                       built with `build_pronunciation_dict`. Required when `language` is provided.
 
     Returns:
         list: A list of strings corresponding to words and phrases that are phonetically similar (but not identical)
               to the input text.
     """
+    if language is not None:
+        return _generate_adversarial_texts_espeak(
+            input_text, N, language, pronunciation_dict_path,
+            include_partial_phrase=include_partial_phrase,
+            include_input_words=include_input_words,
+        )
+
     # Get phonemes for english vowels (CMUDICT labels)
     vowel_phones = ["AA", "AE", "AH", "AO", "AW", "AX", "AXR", "AY", "EH", "ER", "EY", "IH", "IX", "IY", "OW", "OY", "UH", "UW", "UX"]
 
@@ -1020,3 +1042,252 @@ def phoneme_replacement(input_chars, max_replace, replace_char='"(.){1,3}"'):
             results.append(' '.join(chars_copy))
 
     return results
+
+
+# ---------------------------------------------------------------------------
+# espeak-ng based phonemization and adversarial text generation
+# (works for any language supported by espeak-ng, e.g. Swahili "sw", Amharic "am", Tigrinya "ti")
+# ---------------------------------------------------------------------------
+
+def _find_espeak_binary():
+    """
+    Locate the espeak-ng binary, checking the ESPEAK_NG_PATH environment variable, then PATH,
+    then the vendored piper-phonemize build (vendor/piper-phonemize/bin/espeak-ng).
+    """
+    env_path = os.environ.get("ESPEAK_NG_PATH")
+    if env_path and os.path.exists(env_path):
+        return env_path
+
+    found = shutil.which("espeak-ng")
+    if found:
+        return found
+
+    # Homebrew prefixes are not always on PATH (e.g., in restricted shells)
+    for candidate in ["/opt/homebrew/bin/espeak-ng", "/usr/local/bin/espeak-ng"]:
+        if os.path.exists(candidate):
+            return candidate
+
+    vendored = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "vendor",
+                            "piper-phonemize", "bin", "espeak-ng")
+    if os.path.exists(vendored):
+        return os.path.abspath(vendored)
+
+    raise RuntimeError(
+        "The espeak-ng binary was not found. Install espeak-ng (e.g., `brew install espeak-ng` "
+        "or `apt-get install espeak-ng`), or set the ESPEAK_NG_PATH environment variable to its location."
+    )
+
+
+def phonemize_espeak(text, language="sw"):
+    """
+    Phonemize text with espeak-ng and return per-word phoneme tokens.
+
+    Args:
+        text (str): The input text (one or more words)
+        language (str): The espeak-ng language code (e.g., "sw", "am", "ti")
+
+    Returns:
+        list: A list of lists, where each inner list contains the phoneme
+              tokens of one input word (stress markers removed).
+    """
+    binary = _find_espeak_binary()
+    result = subprocess.run(
+        [binary, "-v", language, "-x", "-q", "--ipa", "--sep= ", text],
+        capture_output=True, text=True
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"espeak-ng failed for language '{language}': {result.stderr.strip()}")
+
+    return _parse_espeak_ipa_lines(result.stdout.strip().split("\n"), split_words=True)
+
+
+def phonemize_espeak_batch(words, language="sw"):
+    """
+    Phonemize many words with a single espeak-ng invocation (one word per line on stdin).
+
+    Args:
+        words (List[str]): The words to phonemize
+        language (str): The espeak-ng language code
+
+    Returns:
+        list: A list of lists of phoneme tokens, aligned with `words`
+    """
+    binary = _find_espeak_binary()
+    result = subprocess.run(
+        [binary, "-v", language, "-x", "-q", "--ipa", "--sep= "],
+        input="\n".join(words) + "\n", capture_output=True, text=True
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"espeak-ng failed for language '{language}': {result.stderr.strip()}")
+
+    lines = result.stdout.strip().split("\n")
+    if len(lines) != len(words):
+        logging.warning(f"espeak-ng returned {len(lines)} phonemizations for {len(words)} words; "
+                        "some words may have failed (multi-word lines, punctuation, etc.)")
+
+    return _parse_espeak_ipa_lines(lines, split_words=False)
+
+
+def _parse_espeak_ipa_lines(lines, split_words=False):
+    """
+    Parse espeak-ng `-x --ipa --sep " "` output lines into per-word phoneme token lists.
+
+    In this mode espeak-ng prints one phoneme per token and stress markers (U+02C8 ˈ,
+    U+02CC ˌ) as separate tokens. With `split_words=True` (multi-word text argument),
+    words are separated by runs of two or more spaces; with `split_words=False`
+    (batch mode, one word per stdin line), each line is exactly one word.
+    Note that espeak-ng occasionally emits double spaces *within* a single word's
+    phonemes, so word splitting must only be applied in multi-word mode.
+    """
+    # Tokens that are markers rather than phonemes
+    marker_tokens = {"\u02c8", "\u02cc", ",", "_", "|"}
+
+    word_token_lists = []
+    for line in lines:
+        chunks = re.split(r"\s{2,}", line.strip()) if split_words else [line.strip()]
+        for word in chunks:
+            if not word:
+                continue
+            # Stress markers are attached to the following phoneme (e.g. "ˈa"), so strip them as prefixes
+            tokens = [t.lstrip("\u02c8\u02cc") for t in word.split() if t not in marker_tokens]
+            tokens = [t for t in tokens if t]
+            if tokens:
+                word_token_lists.append(tokens)
+    return word_token_lists
+
+
+def load_pronunciation_dict(pronunciation_dict_path):
+    """
+    Load a pronunciation dictionary JSON file of the form {word: "tok1 tok2 ..."}.
+    """
+    with open(pronunciation_dict_path, 'r', encoding='utf-8') as f:
+        return json.load(f)
+
+
+def build_pronunciation_dict(word_list, language, output_path, batch_size=2000):
+    """
+    Build and save a pronunciation dictionary for the given words using espeak-ng.
+    The output is a JSON file of the form {word: "tok1 tok2 ..."}, where the tokens
+    come from espeak-ng `-x --ipa` output (stress markers removed).
+
+    The function is resumable: if `output_path` already exists, words already present
+    will not be re-phonemized.
+
+    Args:
+        word_list (List[str]): The words to include in the dictionary. Words are
+                               lowercased and deduplicated automatically.
+        language (str): The espeak-ng language code
+        output_path (str): The path to save the pronunciation dictionary JSON to
+        batch_size (int): How many words to phonemize per espeak-ng invocation
+
+    Returns:
+        dict: The pronunciation dictionary {word: "tok1 tok2 ..."}
+    """
+    word_list = sorted({w.lower().strip() for w in word_list if w.strip()})
+
+    word_phone_dict = {}
+    if os.path.exists(output_path):
+        word_phone_dict = load_pronunciation_dict(output_path)
+
+    words_to_do = [w for w in word_list if w not in word_phone_dict]
+    if words_to_do:
+        for i in tqdm(range(0, len(words_to_do), batch_size), desc=f"Phonemizing words with espeak-ng ({language})"):
+            batch = words_to_do[i:i+batch_size]
+            phones_batch = phonemize_espeak_batch(batch, language)
+            for word, phones in zip(batch, phones_batch):
+                word_phone_dict[word] = " ".join(phones)
+
+            with open(output_path, 'w', encoding='utf-8') as f:
+                json.dump(word_phone_dict, f, ensure_ascii=False)
+
+    return word_phone_dict
+
+
+def _search_pronunciation_dict(query, word_phone_dict):
+    """
+    Search a pronunciation dictionary ({word: "tok tok tok"}) for entries whose
+    space-joined phoneme sequence fully matches the regular expression `query`.
+    """
+    matches = []
+    for word, phones in word_phone_dict.items():
+        if re.fullmatch(query, phones):
+            matches.append(word)
+    return matches
+
+
+def _generate_adversarial_texts_espeak(input_text, N, language, pronunciation_dict_path,
+                                       include_partial_phrase=0, include_input_words=0):
+    """
+    Generate adversarial words and phrases for any espeak-ng language, using a
+    pronunciation dictionary built from a word list in that language.
+    Mirrors the sampling logic of the English (CMUdict) implementation.
+    """
+    if pronunciation_dict_path is None:
+        raise ValueError("A pronunciation_dict_path must be provided when generating adversarial texts "
+                         "with a language. Build one with `openwakeword.data.build_pronunciation_dict` "
+                         "from a word list in the target language.")
+
+    word_phone_dict = load_pronunciation_dict(pronunciation_dict_path)
+
+    input_words = input_text.split()
+    word_phones = []
+    for word in input_words:
+        phones = word_phone_dict.get(word.lower())
+        if phones is None:
+            logging.warning(f"The word '{word}' was not found in the pronunciation dictionary; "
+                            "phonemizing it directly with espeak-ng.")
+            phones = " ".join(phonemize_espeak(word, language)[0])
+        word_phones.append(phones)
+
+    adversarial_phrases = []
+    for phones_str, word in zip(word_phones, input_words):
+        phones = phones_str.split()
+        query_exps = []
+        if len(phones) <= 2:
+            query_exps.append(" ".join(phones))
+        else:
+            query_exps.extend(phoneme_replacement(phones, max_replace=max(0, len(phones)-2),
+                                                  replace_char="(.){1,3}"))
+
+        adversarial_words = []
+        for query in query_exps:
+            matches = _search_pronunciation_dict(query, word_phone_dict)
+            allowed_matches = [i for i in matches if word_phone_dict[i] != phones_str]
+            adversarial_words.extend([i for i in allowed_matches if word.lower() != i])
+
+        # Short words: exact matches are homophones (excluded above), so also try
+        # single-phoneme substitutions to get near-misses for 2-phoneme words.
+        if len(phones) == 2 and adversarial_words == []:
+            for query in phoneme_replacement(phones, max_replace=1, replace_char="(.){1,3}"):
+                matches = _search_pronunciation_dict(query, word_phone_dict)
+                allowed_matches = [i for i in matches if word_phone_dict[i] != phones_str]
+                adversarial_words.extend([i for i in allowed_matches if word.lower() != i])
+
+        if adversarial_words != []:
+            adversarial_phrases.append(adversarial_words)
+        else:
+            # Keep alignment with the input words; the exact-match filter at the end
+            # removes phrases that end up identical to the input text.
+            logging.warning(f"No adversarial words found for '{word}'; using the word itself as fallback.")
+            adversarial_phrases.append([word])
+
+    # Build combinations for final output
+    adversarial_texts = []
+    for i in range(N):
+        txts = []
+        for j, k in zip(adversarial_phrases, input_words):
+            if np.random.random() > (1 - include_input_words):
+                txts.append(k)
+            else:
+                txts.append(np.random.choice(j))
+
+        if include_partial_phrase is not None and len(input_words) > 1 and np.random.random() <= include_partial_phrase:
+            n_words = np.random.randint(1, len(input_words)+1)
+            adversarial_texts.append(" ".join(np.random.choice(txts, size=n_words, replace=False)))
+        else:
+            adversarial_texts.append(" ".join(txts))
+
+    # Remove any exact matches to input phrase
+    adversarial_texts = [i for i in adversarial_texts if i != input_text]
+
+    return adversarial_texts

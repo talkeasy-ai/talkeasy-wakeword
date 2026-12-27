@@ -142,3 +142,12 @@ examples/
 
 # archive files
 archive/
+
+# Vendored binaries (piper-phonemize CLI etc.)
+vendor/
+
+# Generated data artifacts (pronunciation dicts, negative bundles, downloaded corpora)
+cloud/**/data/
+
+# Runtime-downloaded model files
+openwakeword/resources/

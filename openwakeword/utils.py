@@ -263,7 +263,7 @@ class AudioFeatures():
 
         # Prepare ThreadPool object, if needed for multithreading
         pool = None
-        if "CPU" in self.onnx_execution_provider:
+        if "CPU" in getattr(self, "onnx_execution_provider", ""):
             pool = ThreadPool(processes=ncpu)
 
         # Make batches
@@ -273,13 +273,17 @@ class AudioFeatures():
         for i in range(0, max(batch_size, x.shape[0]), batch_size):
             batch = x[i:i+batch_size]
 
-            if "CUDA" in self.onnx_execution_provider:
+            if "CUDA" in getattr(self, "onnx_execution_provider", ""):
                 result = self._get_melspectrogram(batch)
 
             elif pool:
                 chunksize = batch.shape[0]//ncpu if batch.shape[0] >= ncpu else 1
                 result = np.array(pool.map(self._get_melspectrogram,
                                            batch, chunksize=chunksize))
+
+            else:
+                # No thread pool (e.g., tflite interpreter, which is not thread-safe): process serially
+                result = np.array([self._get_melspectrogram(row) for row in batch])
 
             melspecs[i:i+batch_size, :, :] = result.squeeze()
 
@@ -315,7 +319,7 @@ class AudioFeatures():
 
         # Prepare ThreadPool object, if needed for multithreading
         pool = None
-        if "CPU" in self.onnx_execution_provider:
+        if "CPU" in getattr(self, "onnx_execution_provider", ""):
             pool = ThreadPool(processes=ncpu)
 
         # Calculate array sizes and make batches
@@ -335,13 +339,17 @@ class AudioFeatures():
 
             if len(batch) >= batch_size or ndx+1 == x.shape[0]:
                 batch = np.array(batch).astype(np.float32)
-                if "CUDA" in self.onnx_execution_provider:
+                if "CUDA" in getattr(self, "onnx_execution_provider", ""):
                     result = self.embedding_model_predict(batch)
 
                 elif pool:
                     chunksize = batch.shape[0]//ncpu if batch.shape[0] >= ncpu else 1
                     result = np.array(pool.map(self._get_embeddings_from_melspec,
                                       batch, chunksize=chunksize))
+
+                else:
+                    # No thread pool (e.g., tflite interpreter, which is not thread-safe): process serially
+                    result = np.array([self._get_embeddings_from_melspec(m) for m in batch])
 
                 for j, ndx2 in zip(range(0, result.shape[0], n_frames), ndcs):
                     embeddings[ndx2, :, :] = result[j:j+n_frames]
