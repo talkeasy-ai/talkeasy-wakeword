@@ -15,15 +15,27 @@ DATA_DIR="${1:-cloud/swahili/data}"
 mkdir -p "$DATA_DIR"
 
 # ---- MUSAN (noise + speech) -------------------------------------------------
-if [ ! -d "$DATA_DIR/musan" ]; then
-    echo "Downloading MUSAN (~11.7 GB)..."
-    curl -L -C - --retry 3 -o "$DATA_DIR/musan.tar.gz" \
-        https://www.openslr.org/resources/17/musan.tar.gz
-    echo "Extracting MUSAN..."
-    tar -xzf "$DATA_DIR/musan.tar.gz" -C "$DATA_DIR"
-    rm "$DATA_DIR/musan.tar.gz"
-    # Keep only the license-clean subsets
-    rm -rf "$DATA_DIR/musan/music"
+# Downloaded via a Hugging Face mirror (openslr.org stalls on big transfers).
+# The music subset is skipped: ~213 of its tracks are CC BY-SA (per-file licensing),
+# so it is not safe for a commercial product without per-file filtering.
+if [ ! -d "$DATA_DIR/musan/noise" ] || [ ! -d "$DATA_DIR/musan/speech" ]; then
+    echo "Downloading MUSAN noise+speech via HF mirror (FluidInference/musan)..."
+    PYTHON_BIN="${PYTHON_BIN:-.venv/bin/python}"
+    if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
+        PYTHON_BIN=python
+    fi
+    "$PYTHON_BIN" - "$DATA_DIR/musan" <<'EOF'
+import sys
+
+from huggingface_hub import snapshot_download
+
+snapshot_download(
+    repo_id="FluidInference/musan",
+    repo_type="dataset",
+    allow_patterns=["noise/**", "speech/**", "README*"],
+    local_dir=sys.argv[1],
+)
+EOF
 fi
 
 # ---- FMA small (music) -------------------------------------------------------
