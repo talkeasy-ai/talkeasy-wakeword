@@ -129,8 +129,9 @@ dmypy.json
 .pyre/
 
 # Most notebooks
-notebooks/
+notebooks/*
 !notebooks/automatic_model_training.ipynb
+!notebooks/build_negative_data_colab.ipynb
 !notebooks/converting_google_speech_embedding_model.ipynb
 !notebooks/performance_metrics.ipynb
 !notebooks/training_models.ipynb
