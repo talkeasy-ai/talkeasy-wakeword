@@ -41,11 +41,19 @@ fi
 # ---- FMA small (music) -------------------------------------------------------
 if [ ! -d "$DATA_DIR/fma_small" ]; then
     echo "Downloading FMA small (~7.2 GB)..."
-    curl -L -C - --retry 3 -o "$DATA_DIR/fma_small.tar.gz" \
-        https://os.unil.cloud.switch.ch/fma/fma_small.tar.gz
+    curl -L -C - --retry 3 -o "$DATA_DIR/fma_small.zip" \
+        https://os.unil.cloud.switch.ch/fma/fma_small.zip
+    # Sanity check: refuse to extract anything that isn't a zip (mirrors sometimes
+    # return error pages with a 200/redirect instead of the archive)
+    if ! unzip -l "$DATA_DIR/fma_small.zip" >/dev/null 2>&1; then
+        echo "ERROR: downloaded file is not a valid zip (mirror returned an error page?)."
+        echo "Removing it; re-run the script to retry."
+        rm -f "$DATA_DIR/fma_small.zip"
+        exit 1
+    fi
     echo "Extracting FMA small..."
-    tar -xzf "$DATA_DIR/fma_small.tar.gz" -C "$DATA_DIR"
-    rm "$DATA_DIR/fma_small.tar.gz"
+    unzip -q "$DATA_DIR/fma_small.zip" -d "$DATA_DIR"
+    rm "$DATA_DIR/fma_small.zip"
 fi
 
 echo "Done. Audio now at:"
