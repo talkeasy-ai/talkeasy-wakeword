@@ -23,7 +23,12 @@ Examples:
 """
 import argparse
 import os
+import sys
 from pathlib import Path
+
+# Make the `openwakeword` package importable when this script is run from anywhere
+# (repo root, subprocess, Colab), not just from the repository root directory.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 import numpy as np
 
