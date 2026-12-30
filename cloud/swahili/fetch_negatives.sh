@@ -15,15 +15,19 @@ DATA_DIR="${1:-cloud/swahili/data}"
 mkdir -p "$DATA_DIR"
 
 # ---- MUSAN (noise + speech) -------------------------------------------------
-# Downloaded via a Hugging Face mirror (openslr.org stalls on big transfers).
-# The music subset is skipped: ~213 of its tracks are CC BY-SA (per-file licensing),
-# so it is not safe for a commercial product without per-file filtering.
-if [ ! -d "$DATA_DIR/musan/noise" ] || [ ! -d "$DATA_DIR/musan/speech" ]; then
-    echo "Downloading MUSAN noise+speech via HF mirror (FluidInference/musan)..."
-    PYTHON_BIN="${PYTHON_BIN:-.venv/bin/python}"
-    if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
-        PYTHON_BIN=python
-    fi
+# noise: downloaded via a Hugging Face mirror (openslr.org stalls on big transfers).
+# speech: the HF mirror (FluidInference/musan) has NO speech audio (only stubs),
+#         so it falls back to the openslr tarball, extracting just musan/speech.
+# The music subset is skipped everywhere: ~213 of its tracks are CC BY-SA (per-file
+# licensing), so it is not safe for a commercial product without per-file filtering.
+
+PYTHON_BIN="${PYTHON_BIN:-.venv/bin/python}"
+if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
+    PYTHON_BIN=python
+fi
+
+if [ -z "$(find "$DATA_DIR/musan/noise" -name '*.wav' -print -quit 2>/dev/null)" ]; then
+    echo "Downloading MUSAN noise via HF mirror (FluidInference/musan)..."
     "$PYTHON_BIN" - "$DATA_DIR/musan" <<'EOF'
 import sys
 
@@ -32,11 +36,47 @@ from huggingface_hub import snapshot_download
 snapshot_download(
     repo_id="FluidInference/musan",
     repo_type="dataset",
-    allow_patterns=["noise/**", "speech/**", "README*"],
+    allow_patterns=["noise/**"],
     local_dir=sys.argv[1],
 )
 EOF
 fi
+
+if [ -z "$(find "$DATA_DIR/musan/speech" -name '*.wav' -print -quit 2>/dev/null)" ]; then
+    echo "Downloading MUSAN speech via HF mirror (FluidInference/musan)..."
+    "$PYTHON_BIN" - "$DATA_DIR/musan" <<'EOF'
+import sys
+
+from huggingface_hub import snapshot_download
+
+snapshot_download(
+    repo_id="FluidInference/musan",
+    repo_type="dataset",
+    allow_patterns=["speech/**"],
+    local_dir=sys.argv[1],
+)
+EOF
+fi
+
+# Fall back to the official tarball if the HF mirror's speech subset has no audio
+if [ -z "$(find "$DATA_DIR/musan/speech" -name '*.wav' -print -quit 2>/dev/null)" ]; then
+    echo "HF mirror has no MUSAN speech audio; downloading the official tarball from openslr (resumable)..."
+    curl -L -C - --retry 5 --retry-all-errors -o "$DATA_DIR/musan.tar.gz" \
+        https://www.openslr.org/resources/17/musan.tar.gz
+    echo "Extracting musan/speech only..."
+    tar -xzf "$DATA_DIR/musan.tar.gz" -C "$DATA_DIR" musan/speech
+    rm "$DATA_DIR/musan.tar.gz"
+fi
+
+# Verify both subsets actually have audio
+for subset in noise speech; do
+    n="$(find "$DATA_DIR/musan/$subset" -name '*.wav' 2>/dev/null | wc -l | tr -d ' ')"
+    if [ "$n" -eq 0 ]; then
+        echo "ERROR: MUSAN $subset is empty after all download attempts. Re-run to resume."
+        exit 1
+    fi
+    echo "MUSAN $subset: $n files"
+done
 
 # ---- FMA small (music) -------------------------------------------------------
 if [ ! -d "$DATA_DIR/fma_small" ]; then
